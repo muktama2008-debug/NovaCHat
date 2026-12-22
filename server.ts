@@ -1629,6 +1629,10 @@ app.post('/api/stream/token', requireAuth, async (req, res) => {
       }
 
       const secret = (process.env.STREAM_TOKEN_SERVER_SECRET ?? '').trim();
+      const firebaseIdToken =
+        typeof req.body?.firebaseIdToken === 'string'
+          ? req.body.firebaseIdToken.trim().slice(0, 8192)
+          : '';
       const headers: Record<string, string> = {
         'Content-Type': 'application/json',
         Accept: 'application/json',
@@ -1636,6 +1640,9 @@ app.post('/api/stream/token', requireAuth, async (req, res) => {
       if (secret) {
         headers.Authorization = `Bearer ${secret}`;
         headers['x-api-key'] = secret;
+      } else if (firebaseIdToken) {
+        headers.Authorization = `Bearer ${firebaseIdToken}`;
+        headers['x-firebase-token'] = firebaseIdToken;
       }
 
       const controller = new AbortController();
@@ -2112,6 +2119,18 @@ async function validateRemoteReleaseUrl(
   }
 }
 
+function parseGithubReleaseRepo(raw: string | undefined): string | null {
+  if (!raw) return null;
+  let cleaned = raw.trim().replace(/\/+$/, '').replace(/\.git$/i, '');
+  if (/^https?:\/\/github\.com\//i.test(cleaned)) {
+    cleaned = cleaned.replace(/^https?:\/\/github\.com\//i, '');
+  }
+  const parts = cleaned.split('/').filter(Boolean);
+  if (parts.length < 2) return null;
+  const candidate = `${parts[0]}/${parts[1]}`;
+  return /^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/.test(candidate) ? candidate : null;
+}
+
 async function getReleaseInfo(
   platform: 'android' | 'windows',
   reqHost?: string,
@@ -2123,6 +2142,12 @@ async function getReleaseInfo(
   );
   const fileName = isAndroid ? 'nova-messenger.apk' : 'NOVA-Messenger-Setup.exe';
   const downloadName = isAndroid ? 'NOVA-Messenger.apk' : 'NOVA-Messenger-Setup.exe';
+  const githubRepo = parseGithubReleaseRepo(process.env.GITHUB_RELEASE_REPO);
+  const githubUrl = githubRepo
+    ? `https://github.com/${githubRepo}/releases/latest/download/${downloadName}`
+    : null;
+  const validExplicitUrl = envUrl && !isSameAppWebRoot(envUrl, reqHost) ? envUrl : null;
+  const resolvedRemoteUrl = validExplicitUrl ?? githubUrl ?? envUrl;
   const localPath = path.join(RELEASES_DIR, fileName);
 
   try {
@@ -2162,8 +2187,8 @@ async function getReleaseInfo(
     // ignore stat/read error
   }
 
-  if (envUrl) {
-    return validateRemoteReleaseUrl(platform, envUrl, downloadName, reqHost, bypassCache);
+  if (resolvedRemoteUrl) {
+    return validateRemoteReleaseUrl(platform, resolvedRemoteUrl, downloadName, reqHost, bypassCache);
   }
 
   return {

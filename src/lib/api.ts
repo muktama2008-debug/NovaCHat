@@ -1,3 +1,5 @@
+import { auth } from './firebase.ts';
+
 let memoryToken: string | null = null;
 
 export function setAuthToken(token: string | null): void {
@@ -254,13 +256,17 @@ export async function fetchLinkPreviewClient(url: string) {
 }
 
 export async function fetchStreamToken() {
+  const firebaseIdToken = (await auth.currentUser?.getIdToken().catch(() => null)) ?? null;
   return apiFetch<{
     configured: boolean;
     apiKey?: string;
     token?: string;
     user?: { id: string; name: string; image?: string };
     expiresAt?: number;
-  }>('/api/stream/token', { method: 'POST' });
+  }>('/api/stream/token', {
+    method: 'POST',
+    body: JSON.stringify({ firebaseIdToken }),
+  });
 }
 
 export async function fetchStreamStatus() {
