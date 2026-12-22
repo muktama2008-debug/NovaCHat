@@ -9,8 +9,8 @@ import {
   useCallStateHooks,
   type Call,
 } from '@stream-io/video-react-sdk';
-import { Minimize2, Phone, PhoneOff, Video, X } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { AudioWaveform, Minimize2, Phone, PhoneOff, Video, X } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
 import { StreamChat, type Channel as StreamChannelType } from 'stream-chat';
 import {
   Channel,
@@ -20,7 +20,13 @@ import {
   MessageList,
 } from 'stream-chat-react';
 import { useLanguage } from '../lib/i18n.tsx';
+import {
+  createLiveVoiceFilterProcessor,
+  type LiveVoiceFilterProcessor,
+  type VoiceFilterId,
+} from '../lib/voiceEffects.ts';
 import type { StreamStatusPayload } from '../shared/types.ts';
+import { VoiceFilterBar } from './VoiceFilterBar.tsx';
 
 interface StreamChatPanelProps {
   session: StreamStatusPayload;
@@ -151,6 +157,7 @@ export function StreamChatPanel({
 }
 
 interface StreamCallStageProps {
+  call: Call;
   callType: 'audio' | 'video';
   title: string;
   minimized: boolean;
@@ -158,17 +165,59 @@ interface StreamCallStageProps {
   onLeave: () => void;
 }
 
-function StreamCallInner({ callType, title, minimized, onMinimize, onLeave }: StreamCallStageProps) {
+function StreamCallInner({ call, callType, title, minimized, onMinimize, onLeave }: StreamCallStageProps) {
   const { t } = useLanguage();
   const { useCallCallingState, useParticipantCount } = useCallStateHooks();
   const callingState = useCallCallingState();
   const participantCount = useParticipantCount();
+  const [voiceFxOpen, setVoiceFxOpen] = useState(false);
+  const [filterPreset, setFilterPreset] = useState<VoiceFilterId>('normal');
+  const [pitchSemitones, setPitchSemitones] = useState(0);
+  const [monitorEnabled, setMonitorEnabled] = useState(false);
+
+  const processorRef = useRef<LiveVoiceFilterProcessor | null>(null);
+  const presetRef = useRef<VoiceFilterId>(filterPreset);
+  const pitchRef = useRef<number>(pitchSemitones);
+  const monitorRef = useRef<boolean>(monitorEnabled);
+  presetRef.current = filterPreset;
+  pitchRef.current = pitchSemitones;
+  monitorRef.current = monitorEnabled;
 
   useEffect(() => {
     if (callingState === CallingState.LEFT) {
       onLeave();
     }
   }, [callingState, onLeave]);
+
+  const fxActive = filterPreset !== 'normal' || Math.abs(pitchSemitones) >= 0.25 || monitorEnabled;
+
+  useEffect(() => {
+    if (!fxActive) return;
+    const reg = call.microphone.registerFilter((inputStream) => {
+      const proc = createLiveVoiceFilterProcessor(
+        inputStream,
+        presetRef.current,
+        pitchRef.current
+      );
+      proc.setMonitorEnabled(monitorRef.current);
+      processorRef.current = proc;
+      return {
+        output: proc.outputStream,
+        stop: () => {
+          proc.dispose();
+          if (processorRef.current === proc) processorRef.current = null;
+        },
+      };
+    });
+    return () => {
+      void reg.unregister().catch(() => {});
+    };
+  }, [call, fxActive]);
+
+  useEffect(() => {
+    processorRef.current?.updateEffect(filterPreset, pitchSemitones);
+    processorRef.current?.setMonitorEnabled(monitorEnabled);
+  }, [filterPreset, pitchSemitones, monitorEnabled]);
 
   if (minimized) return null;
 
@@ -181,20 +230,48 @@ function StreamCallInner({ callType, title, minimized, onMinimize, onLeave }: St
             Stream {callType === 'video' ? 'Video' : 'Audio'} · {participantCount} connected
           </p>
         </div>
-        <button
-          type="button"
-          onClick={onMinimize}
-          className="flex h-9 items-center gap-1.5 rounded-xl bg-white/[0.08] px-3 text-xs font-medium text-white hover:bg-white/[0.14]"
-        >
-          <Minimize2 className="h-3.5 w-3.5" />
-          {t('minimizeCall')}
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setVoiceFxOpen((v) => !v)}
+            className={`flex h-9 items-center gap-1.5 rounded-xl px-3 text-xs font-medium transition-colors ${
+              voiceFxOpen || fxActive
+                ? 'bg-[#4f8ef7] text-black'
+                : 'bg-white/[0.08] text-white hover:bg-white/[0.14]'
+            }`}
+          >
+            <AudioWaveform className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">{t('voiceEffectsTitle')}</span>
+          </button>
+          <button
+            type="button"
+            onClick={onMinimize}
+            className="flex h-9 items-center gap-1.5 rounded-xl bg-white/[0.08] px-3 text-xs font-medium text-white hover:bg-white/[0.14]"
+          >
+            <Minimize2 className="h-3.5 w-3.5" />
+            {t('minimizeCall')}
+          </button>
+        </div>
       </div>
       <div className="relative min-h-0 flex-1 overflow-hidden">
         <StreamTheme className="h-full w-full">
           <SpeakerLayout />
-          <div className="pointer-events-auto absolute right-0 bottom-5 left-0 flex justify-center">
-            <CallControls onLeave={onLeave} />
+          <div className="pointer-events-none absolute right-0 bottom-5 left-0 flex flex-col items-center gap-3 px-4">
+            {voiceFxOpen && (
+              <div className="pointer-events-auto w-full max-w-lg rounded-2xl border border-white/[0.12] bg-[#121216]/95 p-3 shadow-2xl backdrop-blur-md">
+                <VoiceFilterBar
+                  preset={filterPreset}
+                  pitchSemitones={pitchSemitones}
+                  onChangePreset={setFilterPreset}
+                  onChangePitch={setPitchSemitones}
+                  monitorEnabled={monitorEnabled}
+                  onToggleMonitor={() => setMonitorEnabled((m) => !m)}
+                />
+              </div>
+            )}
+            <div className="pointer-events-auto">
+              <CallControls onLeave={onLeave} />
+            </div>
           </div>
         </StreamTheme>
       </div>
@@ -290,6 +367,7 @@ export function StreamVideoCallOverlay({
     <StreamVideo client={videoClient}>
       <StreamCall call={call}>
         <StreamCallInner
+          call={call}
           callType={callType}
           title={title}
           minimized={minimized}

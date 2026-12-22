@@ -42,6 +42,7 @@ import {
   SearchPanel,
 } from './components/SidePanels.tsx';
 import { StreamChatPanel, StreamVideoCallOverlay } from './components/StreamPanel.tsx';
+import { SystemTrayControl } from './components/SystemTrayMenu.tsx';
 import { UpdatesView } from './components/UpdatesView.tsx';
 import {
   apiFetch,
@@ -82,6 +83,11 @@ import {
   savePref,
   saveSyncCursor,
 } from './lib/storage.ts';
+import {
+  isGlobalMuted,
+  playIncomingMessageChime,
+  syncDocumentAndAppBadge,
+} from './lib/tray.ts';
 import {
   DEFAULT_WALLPAPER,
   sanitizeWallpaperConfig,
@@ -235,6 +241,11 @@ export default function App() {
     Record<string, { muted: boolean; videoEnabled: boolean }>
   >({});
 
+  // System tray (mute & minimize-to-tray)
+  const [mutedUntil, setMutedUntil] = useState<number>(0);
+  const [minimizedToTray, setMinimizedToTray] = useState(false);
+  const [, setMuteTick] = useState(0);
+
   // Toasts
   const [toast, setToast] = useState<ToastState | null>(null);
   const p2pManagerRef = useRef<P2PFileTransferManager | null>(null);
@@ -249,6 +260,12 @@ export default function App() {
   const currentUserRef = useRef<UserProfile | null>(null);
   const conversationsRef = useRef<ConversationSummary[]>([]);
   const starredIdsRef = useRef<Set<string>>(new Set());
+  const isMutedRef = useRef(false);
+  const minimizedToTrayRef = useRef(false);
+
+  const isGloballyMuted = isGlobalMuted(mutedUntil);
+  isMutedRef.current = isGloballyMuted;
+  minimizedToTrayRef.current = minimizedToTray;
 
   activeConvIdRef.current = activeConvId;
   currentUserRef.current = currentUser;
@@ -296,6 +313,48 @@ export default function App() {
         setChatWallpapers(sanitized);
       }
     });
+    loadPref<number>('tray_muted_until').then((val) => {
+      if (typeof val === 'number') {
+        if (val === -1 || val > Date.now()) {
+          setMutedUntil(val);
+        } else {
+          void savePref('tray_muted_until', 0);
+        }
+      }
+    });
+  }, []);
+
+  // Auto-expire timed tray mute + keyboard shortcut Ctrl/Cmd + Shift + M
+  useEffect(() => {
+    if (mutedUntil <= 0) return;
+    const remaining = mutedUntil - Date.now();
+    if (remaining <= 0) {
+      setMutedUntil(0);
+      void savePref('tray_muted_until', 0);
+      return;
+    }
+    const tickTimer = window.setInterval(() => setMuteTick((x) => x + 1), 30_000);
+    const expireTimer = window.setTimeout(() => {
+      setMutedUntil(0);
+      void savePref('tray_muted_until', 0);
+    }, Math.min(remaining, 2_147_483_647));
+    return () => {
+      window.clearInterval(tickTimer);
+      window.clearTimeout(expireTimer);
+    };
+  }, [mutedUntil]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'm') {
+        if (window.innerWidth >= 768) {
+          e.preventDefault();
+          setMinimizedToTray((prev) => !prev);
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
   // Fetch Stream SDK session token when signed in
@@ -320,7 +379,7 @@ export default function App() {
 
   // Subtle synthesized incoming call ringtone + gentle mobile vibration
   useEffect(() => {
-    if (activeCall?.direction !== 'incoming') return;
+    if (activeCall?.direction !== 'incoming' || isGloballyMuted) return;
     let closed = false;
     let ctx: AudioContext | null = null;
     try {
@@ -372,7 +431,7 @@ export default function App() {
       }
       if (ctx) void ctx.close().catch(() => {});
     };
-  }, [activeCall?.direction, activeCall?.call.id]);
+  }, [activeCall?.direction, activeCall?.call.id, isGloballyMuted]);
 
   const toggleRail = () => {
     setRailCollapsed((prev) => {
@@ -638,7 +697,7 @@ export default function App() {
               return sortConversations(
                 prev.map((c) => {
                   if (c.id !== raw.conversationId) return c;
-                  const isActive = activeConvIdRef.current === c.id;
+                  const isActive = activeConvIdRef.current === c.id && !minimizedToTrayRef.current;
                   const isIncoming = raw.senderId !== me.id;
                   return {
                     ...c,
@@ -656,9 +715,23 @@ export default function App() {
               );
             });
 
-            // Acknowledge delivery/read
+            // Acknowledge delivery/read & trigger soft message chime if unmuted
             if (raw.senderId !== me.id && type === 'message:new') {
-              if (activeConvIdRef.current === raw.conversationId) {
+              const convMuted =
+                conv?.mutedUntil !== null &&
+                conv?.mutedUntil !== undefined &&
+                (conv.mutedUntil === -1 || conv.mutedUntil > Date.now());
+              const shouldChime =
+                !isMutedRef.current &&
+                !convMuted &&
+                (activeConvIdRef.current !== raw.conversationId ||
+                  minimizedToTrayRef.current ||
+                  document.hidden);
+              if (shouldChime) {
+                playIncomingMessageChime();
+              }
+
+              if (activeConvIdRef.current === raw.conversationId && !minimizedToTrayRef.current) {
                 sendWs({
                   type: 'receipt:read',
                   conversationId: raw.conversationId,
@@ -1062,9 +1135,9 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token, currentUser?.id]);
 
-  // Mark conversation read when opened
+  // Mark conversation read when opened (and not minimized to tray)
   useEffect(() => {
-    if (!activeConvId || !wsConnected) return;
+    if (!activeConvId || !wsConnected || minimizedToTray) return;
     const conv = conversations.find((c) => c.id === activeConvId);
     if (!conv || conv.lastSeq <= 0) return;
     if (conv.unreadCount > 0) {
@@ -1073,7 +1146,7 @@ export default function App() {
         prev.map((c) => (c.id === activeConvId ? { ...c, unreadCount: 0 } : c))
       );
     }
-  }, [activeConvId, conversations, sendWs, wsConnected]);
+  }, [activeConvId, conversations, minimizedToTray, sendWs, wsConnected]);
 
   function handleForceReset() {
     setAuthToken(null);
@@ -1428,11 +1501,13 @@ export default function App() {
     setUploadProgress({ fileName: 'Voice note', fraction: 0.2, cancel: () => {} });
     try {
       const encrypted = await encryptMediaBytes(res.bytes);
-      const voiceExt = res.mimeType.includes('mp4')
-        ? 'm4a'
-        : res.mimeType.includes('ogg')
-          ? 'ogg'
-          : 'webm';
+      const voiceExt = res.mimeType.includes('wav')
+        ? 'wav'
+        : res.mimeType.includes('mp4')
+          ? 'm4a'
+          : res.mimeType.includes('ogg')
+            ? 'ogg'
+            : 'webm';
       const fileName = `voice-${Date.now()}.${voiceExt}`;
       const uploaded = await uploadEncryptedMediaChunked({
         encryptedBytes: encrypted.encryptedBytes,
@@ -1542,6 +1617,39 @@ export default function App() {
     [conversations]
   );
 
+  const unreadConversations = useMemo(
+    () => conversations.filter((c) => !c.archivedAt && c.unreadCount > 0),
+    [conversations]
+  );
+
+  useEffect(() => {
+    syncDocumentAndAppBadge(totalUnread, isGloballyMuted);
+  }, [totalUnread, isGloballyMuted]);
+
+  const handleSetMutedUntil = useCallback(
+    (next: number) => {
+      setMutedUntil(next);
+      void savePref('tray_muted_until', next);
+      showToast(isGlobalMuted(next) ? t('notificationsMuted') : t('notificationsActive'), 'info');
+    },
+    [showToast, t]
+  );
+
+  const handleMarkAllRead = useCallback(async () => {
+    const targets = conversations.filter((c) => !c.archivedAt && c.unreadCount > 0);
+    if (targets.length === 0) return;
+    setConversations((prev) =>
+      prev.map((c) => (!c.archivedAt && c.unreadCount > 0 ? { ...c, unreadCount: 0 } : c))
+    );
+    await Promise.all(
+      targets.map((c) =>
+        apiFetch(`/api/conversations/${encodeURIComponent(c.id)}/mark-read`, {
+          method: 'POST',
+        }).catch(() => null)
+      )
+    );
+  }, [conversations]);
+
   const archivedCount = useMemo(
     () => conversations.filter((c) => Boolean(c.archivedAt)).length,
     [conversations]
@@ -1613,9 +1721,9 @@ export default function App() {
     <div className="flex h-full w-full flex-col overflow-hidden bg-black text-[#f5f5f7] md:flex-row">
       {/* Desktop / Tablet Collapsible Navigation Rail */}
       <aside
-        className={`hidden shrink-0 flex-col justify-between border-r border-white/[0.08] bg-[#09090b] py-3 transition-all duration-200 md:flex ${
-          railCollapsed ? 'w-16 items-center px-2' : 'w-52 px-3'
-        }`}
+        className={`shrink-0 flex-col justify-between border-r border-white/[0.08] bg-[#09090b] py-3 transition-all duration-200 ${
+          minimizedToTray ? 'hidden' : 'hidden md:flex'
+        } ${railCollapsed ? 'w-16 items-center px-2' : 'w-52 px-3'}`}
       >
         <div className="space-y-4">
           {/* Brand row */}
@@ -1691,8 +1799,29 @@ export default function App() {
           </nav>
         </div>
 
-        {/* User footer + Install App trigger */}
+        {/* System Tray + User footer + Install App trigger */}
         <div className="space-y-2">
+          {!minimizedToTray && (
+            <SystemTrayControl
+              currentUser={currentUser}
+              wsConnected={wsConnected}
+              totalUnread={totalUnread}
+              unreadConversations={unreadConversations}
+              mutedUntil={mutedUntil}
+              isMuted={isGloballyMuted}
+              minimizedToTray={false}
+              collapsed={railCollapsed}
+              onSetMutedUntil={handleSetMutedUntil}
+              onMinimizeToTray={() => setMinimizedToTray(true)}
+              onRestoreWindow={() => setMinimizedToTray(false)}
+              onOpenConversation={(cid) => {
+                setMinimizedToTray(false);
+                setActiveTab('chats');
+                setActiveConvId(cid);
+              }}
+              onMarkAllRead={handleMarkAllRead}
+            />
+          )}
           <InstallAppButton
             collapsed={railCollapsed}
             onOpenGuide={() => setInstallOpen(true)}
@@ -1724,8 +1853,34 @@ export default function App() {
         </div>
       </aside>
 
+      {/* Minimized-to-Tray Desktop Backdrop + Bottom-Right System Tray Dock */}
+      {minimizedToTray && (
+        <SystemTrayControl
+          currentUser={currentUser}
+          wsConnected={wsConnected}
+          totalUnread={totalUnread}
+          unreadConversations={unreadConversations}
+          mutedUntil={mutedUntil}
+          isMuted={isGloballyMuted}
+          minimizedToTray
+          onSetMutedUntil={handleSetMutedUntil}
+          onMinimizeToTray={() => setMinimizedToTray(true)}
+          onRestoreWindow={() => setMinimizedToTray(false)}
+          onOpenConversation={(cid) => {
+            setMinimizedToTray(false);
+            setActiveTab('chats');
+            setActiveConvId(cid);
+          }}
+          onMarkAllRead={handleMarkAllRead}
+        />
+      )}
+
       {/* Main Content Region */}
-      <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+      <div
+        className={`relative min-h-0 flex-1 flex-col overflow-hidden ${
+          minimizedToTray ? 'flex md:hidden' : 'flex'
+        }`}
+      >
         {/* Reconnect Banner */}
         {!wsConnected && (
           <div className="flex shrink-0 items-center justify-center gap-2 border-b border-[#f59e0b]/25 bg-[#f59e0b]/10 px-4 py-1.5 text-xs text-[#fde68a]">

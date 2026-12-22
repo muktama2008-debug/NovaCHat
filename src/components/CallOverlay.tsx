@@ -1,4 +1,5 @@
 import {
+  AudioWaveform,
   Grid,
   Maximize2,
   Mic,
@@ -16,8 +17,15 @@ import {
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { formatDuration } from '../lib/format.ts';
+import { useLanguage } from '../lib/i18n.tsx';
+import {
+  createLiveVoiceFilterProcessor,
+  type LiveVoiceFilterProcessor,
+  type VoiceFilterId,
+} from '../lib/voiceEffects.ts';
 import type { CallRecord, UserProfile } from '../shared/types.ts';
 import { Avatar } from './Avatar.tsx';
+import { VoiceFilterBar } from './VoiceFilterBar.tsx';
 
 const ICE_SERVERS: RTCConfiguration = {
   iceServers: [
@@ -137,11 +145,16 @@ export function CallOverlay({
   minimized = false,
   onMinimize,
 }: CallOverlayProps) {
+  const { t } = useLanguage();
   const [muted, setMuted] = useState(false);
   const [videoEnabled, setVideoEnabled] = useState(call.type === 'video');
   const [screenSharing, setScreenSharing] = useState(false);
   const [layout, setLayout] = useState<'speaker' | 'grid'>('speaker');
   const [participantsOpen, setParticipantsOpen] = useState(false);
+  const [voiceFxOpen, setVoiceFxOpen] = useState(false);
+  const [filterPreset, setFilterPreset] = useState<VoiceFilterId>('normal');
+  const [pitchSemitones, setPitchSemitones] = useState(0);
+  const [monitorEnabled, setMonitorEnabled] = useState(false);
   const [mediaError, setMediaError] = useState<string | null>(null);
   const [connState, setConnState] = useState<string>(
     direction === 'incoming' ? 'Incoming call' : 'Connecting…'
@@ -152,6 +165,8 @@ export function CallOverlay({
   const [activeSpeakerId, setActiveSpeakerId] = useState<string>(currentUser.id);
 
   const localStreamRef = useRef<MediaStream | null>(null);
+  const rawMicTrackRef = useRef<MediaStreamTrack | null>(null);
+  const voiceProcessorRef = useRef<LiveVoiceFilterProcessor | null>(null);
   const screenTrackRef = useRef<MediaStreamTrack | null>(null);
   const pcsRef = useRef<Map<string, RTCPeerConnection>>(new Map());
   const pendingIceRef = useRef<Map<string, RTCIceCandidateInit[]>>(new Map());
@@ -229,6 +244,7 @@ export function CallOverlay({
         audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
         video: call.type === 'video' ? { width: { ideal: 1280 }, height: { ideal: 720 } } : false,
       });
+      rawMicTrackRef.current = stream.getAudioTracks()[0] ?? null;
       localStreamRef.current = stream;
       setLocalStream(stream);
       setMediaError(null);
@@ -238,6 +254,7 @@ export function CallOverlay({
       if (call.type === 'video') {
         try {
           const audioOnly = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+          rawMicTrackRef.current = audioOnly.getAudioTracks()[0] ?? null;
           localStreamRef.current = audioOnly;
           setLocalStream(audioOnly);
           setVideoEnabled(false);
@@ -354,11 +371,59 @@ export function CallOverlay({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [signalInbox]);
 
+  // Apply or update live Web Audio Voice FX onto the outgoing WebRTC audio sender track
+  useEffect(() => {
+    const rawTrack = rawMicTrackRef.current;
+    if (!rawTrack) return;
+
+    const wantsFx =
+      filterPreset !== 'normal' || Math.abs(pitchSemitones) >= 0.25 || monitorEnabled;
+
+    if (!wantsFx) {
+      if (voiceProcessorRef.current) {
+        voiceProcessorRef.current.dispose();
+        voiceProcessorRef.current = null;
+      }
+      rawTrack.enabled = !muted;
+      pcsRef.current.forEach((pc) => {
+        const sender = pc.getSenders().find((s) => s.track?.kind === 'audio');
+        if (sender && sender.track !== rawTrack) {
+          void sender.replaceTrack(rawTrack).catch(() => {});
+        }
+      });
+      return;
+    }
+
+    if (!voiceProcessorRef.current) {
+      const inputOnly = new MediaStream([rawTrack]);
+      const proc = createLiveVoiceFilterProcessor(inputOnly, filterPreset, pitchSemitones);
+      proc.setMonitorEnabled(monitorEnabled);
+      voiceProcessorRef.current = proc;
+
+      const fxTrack = proc.outputStream.getAudioTracks()[0];
+      if (fxTrack) {
+        fxTrack.enabled = !muted;
+        pcsRef.current.forEach((pc) => {
+          const sender = pc.getSenders().find((s) => s.track?.kind === 'audio');
+          if (sender) {
+            void sender.replaceTrack(fxTrack).catch(() => {});
+          }
+        });
+      }
+    } else {
+      voiceProcessorRef.current.updateEffect(filterPreset, pitchSemitones);
+      voiceProcessorRef.current.setMonitorEnabled(monitorEnabled);
+    }
+  }, [filterPreset, pitchSemitones, monitorEnabled, localStream, muted]);
+
   // Clean up media tracks & peer connections on unmount
   useEffect(() => {
     return () => {
       pcsRef.current.forEach((pc) => pc.close());
       pcsRef.current.clear();
+      voiceProcessorRef.current?.dispose();
+      voiceProcessorRef.current = null;
+      rawMicTrackRef.current?.stop();
       localStreamRef.current?.getTracks().forEach((t) => t.stop());
       screenTrackRef.current?.stop();
       ringCtxRef.current?.close().catch(() => {});
@@ -368,7 +433,13 @@ export function CallOverlay({
   function toggleMute() {
     const next = !muted;
     setMuted(next);
+    if (rawMicTrackRef.current) {
+      rawMicTrackRef.current.enabled = !next;
+    }
     localStreamRef.current?.getAudioTracks().forEach((t) => {
+      t.enabled = !next;
+    });
+    voiceProcessorRef.current?.outputStream.getAudioTracks().forEach((t) => {
       t.enabled = !next;
     });
     onSendMediaState(call.id, next, videoEnabled);
@@ -708,8 +779,21 @@ export function CallOverlay({
         )}
       </div>
 
-      {/* Signature Stream floating bottom control dock */}
-      <div className="pointer-events-none fixed inset-x-0 bottom-5 flex justify-center px-4 pb-safe">
+      {/* Signature Stream floating bottom control dock + Live Voice FX drawer */}
+      <div className="pointer-events-none fixed inset-x-0 bottom-5 flex flex-col items-center gap-3 px-4 pb-safe">
+        {voiceFxOpen && (
+          <div className="pointer-events-auto w-full max-w-lg rounded-2xl border border-white/[0.12] bg-[#121216]/95 p-3 shadow-2xl backdrop-blur-md">
+            <VoiceFilterBar
+              preset={filterPreset}
+              pitchSemitones={pitchSemitones}
+              onChangePreset={setFilterPreset}
+              onChangePitch={setPitchSemitones}
+              monitorEnabled={monitorEnabled}
+              onToggleMonitor={() => setMonitorEnabled((m) => !m)}
+            />
+          </div>
+        )}
+
         <div className="pointer-events-auto flex items-center gap-2 rounded-full border border-white/[0.12] bg-[#141418]/92 px-3 py-2.5 backdrop-blur-md">
           <button
             type="button"
@@ -737,6 +821,20 @@ export function CallOverlay({
             }`}
           >
             {videoEnabled ? <Video className="h-5 w-5" /> : <VideoOff className="h-5 w-5" />}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setVoiceFxOpen((v) => !v)}
+            aria-label={t('voiceEffectsTitle')}
+            title={t('voiceEffectsTitle')}
+            className={`flex h-11 w-11 items-center justify-center rounded-full transition-colors ${
+              voiceFxOpen || filterPreset !== 'normal' || Math.abs(pitchSemitones) >= 0.25
+                ? 'bg-[#4f8ef7] text-black'
+                : 'bg-white/[0.08] text-white hover:bg-white/[0.16]'
+            }`}
+          >
+            <AudioWaveform className="h-5 w-5" />
           </button>
 
           <button

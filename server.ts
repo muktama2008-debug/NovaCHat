@@ -1548,14 +1548,33 @@ function getStreamServerClient(): { client: StreamClient; apiKey: string } | nul
   return { client: cachedStreamClient, apiKey };
 }
 
+function getExternalStreamTokenUrl(): URL | null {
+  const raw = (process.env.STREAM_TOKEN_SERVER_URL ?? '').trim();
+  if (!raw) return null;
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      if (parsed.pathname === '/' || parsed.pathname === '') {
+        parsed.pathname = '/token';
+      }
+      return parsed;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
 app.get('/api/stream/status', requireAuth, (_req, res) => {
   const stream = getStreamServerClient();
-  res.json({ configured: Boolean(stream) });
+  const externalUrl = getExternalStreamTokenUrl();
+  res.json({ configured: Boolean(stream || externalUrl) });
 });
 
 app.post('/api/stream/token', requireAuth, async (req, res) => {
   const stream = getStreamServerClient();
-  if (!stream) {
+  const externalUrl = getExternalStreamTokenUrl();
+  if (!stream && !externalUrl) {
     res.json({ configured: false });
     return;
   }
@@ -1566,34 +1585,109 @@ app.post('/api/stream/token', requireAuth, async (req, res) => {
     return;
   }
 
-  try {
-    await stream.client.upsertUsers([
-      {
-        id: user.id,
-        name: user.displayName,
-        role: 'user',
-        ...(user.avatarUrl ? { image: user.avatarUrl } : {}),
-      },
-    ]);
-    const validityInSeconds = 60 * 60 * 24;
-    const token = stream.client.generateUserToken({
-      user_id: user.id,
-      validity_in_seconds: validityInSeconds,
-    });
-    res.json({
-      configured: true,
-      apiKey: stream.apiKey,
-      token,
-      user: {
-        id: user.id,
-        name: user.displayName,
-        ...(user.avatarUrl ? { image: user.avatarUrl } : {}),
-      },
-      expiresAt: Date.now() + validityInSeconds * 1000,
-    });
-  } catch (err) {
-    console.error('Stream token error:', err instanceof Error ? err.message : err);
-    res.status(500).json({ error: 'Unable to connect to Stream right now' });
+  const validityInSeconds = 60 * 60 * 24;
+
+  if (stream) {
+    try {
+      await stream.client.upsertUsers([
+        {
+          id: user.id,
+          name: user.displayName,
+          role: 'user',
+          ...(user.avatarUrl ? { image: user.avatarUrl } : {}),
+        },
+      ]);
+      const token = stream.client.generateUserToken({
+        user_id: user.id,
+        validity_in_seconds: validityInSeconds,
+      });
+      res.json({
+        configured: true,
+        apiKey: stream.apiKey,
+        token,
+        user: {
+          id: user.id,
+          name: user.displayName,
+          ...(user.avatarUrl ? { image: user.avatarUrl } : {}),
+        },
+        expiresAt: Date.now() + validityInSeconds * 1000,
+      });
+      return;
+    } catch (err) {
+      console.error('Stream token error:', err instanceof Error ? err.message : err);
+      res.status(500).json({ error: 'Unable to connect to Stream right now' });
+      return;
+    }
+  }
+
+  if (externalUrl) {
+    try {
+      const records = await dns.lookup(externalUrl.hostname, { all: true });
+      if (!records.length || records.some((r) => isPrivateIp(r.address))) {
+        res.status(403).json({ error: 'External Stream token host is not permitted' });
+        return;
+      }
+
+      const secret = (process.env.STREAM_TOKEN_SERVER_SECRET ?? '').trim();
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      };
+      if (secret) {
+        headers.Authorization = `Bearer ${secret}`;
+        headers['x-api-key'] = secret;
+      }
+
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 8000);
+      const upstream = await fetch(externalUrl.toString(), {
+        method: 'POST',
+        headers,
+        signal: controller.signal,
+        body: JSON.stringify({
+          userId: user.id,
+          user_id: user.id,
+          id: user.id,
+          name: user.displayName,
+          ...(user.avatarUrl ? { image: user.avatarUrl } : {}),
+        }),
+      }).finally(() => clearTimeout(timer));
+
+      if (!upstream.ok) {
+        res.status(502).json({ error: `External Stream token server returned HTTP ${upstream.status}` });
+        return;
+      }
+
+      const payload = (await upstream.json()) as {
+        token?: string;
+        apiKey?: string;
+        api_key?: string;
+      };
+      const resolvedApiKey =
+        payload.apiKey?.trim() ||
+        payload.api_key?.trim() ||
+        (process.env.STREAM_API_KEY ?? '').trim();
+
+      if (!payload.token || !resolvedApiKey) {
+        res.json({ configured: false });
+        return;
+      }
+
+      res.json({
+        configured: true,
+        apiKey: resolvedApiKey,
+        token: payload.token,
+        user: {
+          id: user.id,
+          name: user.displayName,
+          ...(user.avatarUrl ? { image: user.avatarUrl } : {}),
+        },
+        expiresAt: Date.now() + validityInSeconds * 1000,
+      });
+    } catch (err) {
+      console.error('External Stream token error:', err instanceof Error ? err.message : err);
+      res.status(500).json({ error: 'Unable to reach external Stream token server' });
+    }
   }
 });
 
