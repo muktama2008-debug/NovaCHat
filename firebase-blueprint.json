@@ -1,0 +1,137 @@
+{
+  "entities": {
+    "UserPublic": {
+      "title": "User Public Profile",
+      "description": "Publicly discoverable profile fields isolated from private PII.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "bio": { "type": "string", "maxLength": 180 },
+        "avatarColor": { "type": "string", "minLength": 4, "maxLength": 16, "pattern": "^#[0-9a-fA-F]{6}$" },
+        "publicKey": { "type": "string", "maxLength": 2048 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "avatarColor", "updatedAt"]
+    },
+    "UserPrivate": {
+      "title": "User Private Info",
+      "description": "Private PII and personal messaging privacy settings accessible only to the owner.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "minLength": 3, "maxLength": 120 },
+        "lastSeenVisibility": { "type": "string", "enum": ["everybody", "contacts", "nobody"] },
+        "readReceiptsEnabled": { "type": "boolean" },
+        "defaultDisappearing": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "lastSeenVisibility", "readReceiptsEnabled", "defaultDisappearing", "updatedAt"]
+    },
+    "Conversation": {
+      "title": "Conversation",
+      "description": "Direct or group conversation metadata.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "type": { "type": "string", "enum": ["direct", "group"] },
+        "title": { "type": "string", "maxLength": 80 },
+        "description": { "type": "string", "maxLength": 240 },
+        "avatarColor": { "type": "string", "minLength": 4, "maxLength": 16, "pattern": "^#[0-9a-fA-F]{6}$" },
+        "disappearingSeconds": { "type": "integer" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "type", "ownerId", "createdAt", "updatedAt"]
+    },
+    "Participant": {
+      "title": "Conversation Participant",
+      "description": "Membership record stored as a subcollection to avoid unbounded arrays.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "role": { "type": "string", "enum": ["owner", "admin", "member"] },
+        "joinedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "role", "joinedAt"]
+    },
+    "EncryptedMessage": {
+      "title": "Encrypted Message",
+      "description": "End-to-end encrypted message envelope stored inside a conversation subcollection.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "type": { "type": "string", "enum": ["text", "voice", "image", "video", "document", "system"] },
+        "ciphertext": { "type": "string", "maxLength": 16384 },
+        "iv": { "type": "string", "maxLength": 128 },
+        "senderPublicKey": { "type": "string", "maxLength": 2048 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "editedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "senderId", "type", "ciphertext", "iv", "createdAt"]
+    },
+    "StatusUpdate": {
+      "title": "Status Update",
+      "description": "24-hour status update note.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "type": { "type": "string", "enum": ["text", "image"] },
+        "content": { "type": "string", "maxLength": 500 },
+        "bgTone": { "type": "string", "maxLength": 20 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "expiresAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "type", "content", "createdAt", "expiresAt"]
+    },
+    "BackupRecord": {
+      "title": "Encrypted Backup Metadata",
+      "description": "Owner-scoped metadata for client-encrypted cloud backups.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sizeBytes": { "type": "integer" },
+        "checksum": { "type": "string", "minLength": 16, "maxLength": 128 },
+        "messageCount": { "type": "integer" },
+        "salt": { "type": "string", "maxLength": 128 },
+        "iv": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "sizeBytes", "checksum", "messageCount", "salt", "iv", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserPublic" },
+      "description": "Public user profiles (no email or phone PII)."
+    },
+    "/users/{userId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/UserPrivate" },
+      "description": "Private PII and privacy settings readable and writable strictly by the owner."
+    },
+    "/conversations/{conversationId}": {
+      "schema": { "$ref": "#/entities/Conversation" },
+      "description": "Direct and group conversation headers."
+    },
+    "/conversations/{conversationId}/participants/{participantId}": {
+      "schema": { "$ref": "#/entities/Participant" },
+      "description": "Conversation membership subcollection enforcing RBAC."
+    },
+    "/conversations/{conversationId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/EncryptedMessage" },
+      "description": "End-to-end encrypted message envelopes scoped to conversation members."
+    },
+    "/updates/{updateId}": {
+      "schema": { "$ref": "#/entities/StatusUpdate" },
+      "description": "24-hour user status updates owned by their creator."
+    },
+    "/backups/{backupId}": {
+      "schema": { "$ref": "#/entities/BackupRecord" },
+      "description": "Owner-only encrypted backup metadata records."
+    }
+  }
+}

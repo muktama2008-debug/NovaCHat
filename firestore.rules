@@ -1,0 +1,301 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ─── Hardened Global Primitives ───
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isOwnerUid(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isParticipant(conversationId) {
+      return isSignedIn() && exists(/databases/$(database)/documents/conversations/$(conversationId)/participants/$(request.auth.uid));
+    }
+
+    function isConversationAdmin(conversationId) {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/conversations/$(conversationId)/participants/$(request.auth.uid))
+        && get(/databases/$(database)/documents/conversations/$(conversationId)/participants/$(request.auth.uid)).data.role in ['owner', 'admin'];
+    }
+
+    // ─── Validation Blueprints (verbatim from firebase-blueprint.json) ───
+    function isValidUserPublic(data) {
+      return data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128
+        && data.uid.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.uid == request.auth.uid
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60
+        && data.avatarColor is string && data.avatarColor.matches('^#[0-9a-fA-F]{6}$')
+        && (!('bio' in data) || (data.bio is string && data.bio.size() <= 180))
+        && (!('publicKey' in data) || (data.publicKey is string && data.publicKey.size() <= 2048))
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserPrivate(data) {
+      return data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128
+        && data.uid.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.uid == request.auth.uid
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 120
+        && data.lastSeenVisibility in ['everybody', 'contacts', 'nobody']
+        && data.readReceiptsEnabled is bool
+        && data.defaultDisappearing is int
+        && data.defaultDisappearing in [0, 86400, 604800, 7776000]
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidConversation(data) {
+      return data.id is string && data.id.size() >= 1 && data.id.size() <= 128
+        && data.id.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.type in ['direct', 'group']
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && data.ownerId.matches('^[a-zA-Z0-9_\\-]+$')
+        && (!('title' in data) || (data.title is string && data.title.size() <= 80))
+        && (!('description' in data) || (data.description is string && data.description.size() <= 240))
+        && (!('avatarColor' in data) || (data.avatarColor is string && data.avatarColor.matches('^#[0-9a-fA-F]{6}$')))
+        && (!('disappearingSeconds' in data) || (data.disappearingSeconds is int && data.disappearingSeconds in [0, 86400, 604800, 7776000]))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidParticipant(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128
+        && data.userId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.role in ['owner', 'admin', 'member']
+        && data.joinedAt is timestamp;
+    }
+
+    function isValidEncryptedMessage(data) {
+      return data.id is string && data.id.size() >= 1 && data.id.size() <= 128
+        && data.id.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.senderId is string && data.senderId.size() >= 1 && data.senderId.size() <= 128
+        && data.senderId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.type in ['text', 'voice', 'image', 'video', 'document', 'system']
+        && data.ciphertext is string && data.ciphertext.size() <= 16384
+        && data.iv is string && data.iv.size() <= 128
+        && (!('senderPublicKey' in data) || (data.senderPublicKey is string && data.senderPublicKey.size() <= 2048))
+        && data.createdAt is timestamp
+        && (!('editedAt' in data) || data.editedAt is timestamp);
+    }
+
+    function isValidStatusUpdate(data) {
+      return data.id is string && data.id.size() >= 1 && data.id.size() <= 128
+        && data.id.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.ownerId is string && data.ownerId == request.auth.uid
+        && data.type in ['text', 'image']
+        && data.content is string && data.content.size() <= 500
+        && (!('bgTone' in data) || (data.bgTone is string && data.bgTone.size() <= 20))
+        && data.createdAt is timestamp
+        && data.expiresAt is timestamp;
+    }
+
+    function isValidBackupRecord(data) {
+      return data.id is string && data.id.size() >= 1 && data.id.size() <= 128
+        && data.id.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.ownerId is string && data.ownerId == request.auth.uid
+        && data.sizeBytes is int && data.sizeBytes >= 0 && data.sizeBytes <= 104857600
+        && data.checksum is string && data.checksum.size() >= 16 && data.checksum.size() <= 128
+        && data.messageCount is int && data.messageCount >= 0 && data.messageCount <= 1000000
+        && data.salt is string && data.salt.size() <= 128
+        && data.iv is string && data.iv.size() <= 128
+        && data.createdAt is timestamp;
+    }
+
+    // ─── /users/{userId} (Public Profile — NO PII) ───
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId);
+      allow list: if isSignedIn() && resource.data.uid == request.auth.uid;
+
+      allow create: if isVerified() && isValidId(userId) && isOwnerUid(userId)
+        && incoming().keys().hasAll(['uid', 'displayName', 'avatarColor', 'updatedAt'])
+        && incoming().keys().hasOnly(['uid', 'displayName', 'bio', 'avatarColor', 'publicKey', 'updatedAt'])
+        && isValidUserPublic(incoming())
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerified() && isValidId(userId) && isOwnerUid(userId)
+        && isValidUserPublic(incoming())
+        && incoming().uid == existing().uid
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'bio', 'avatarColor', 'publicKey', 'updatedAt']);
+
+      allow delete: if isVerified() && isValidId(userId) && isOwnerUid(userId);
+
+      // ─── /users/{userId}/private/{docId} (Strict PII Isolation) ───
+      match /private/{docId} {
+        allow get: if isVerified() && isValidId(userId) && isValidId(docId) && isOwnerUid(userId);
+        allow list: if isVerified() && isValidId(userId) && resource.data.uid == request.auth.uid;
+
+        allow create: if isVerified() && isValidId(userId) && isValidId(docId) && isOwnerUid(userId)
+          && incoming().keys().hasAll(['uid', 'email', 'lastSeenVisibility', 'readReceiptsEnabled', 'defaultDisappearing', 'updatedAt'])
+          && incoming().keys().hasOnly(['uid', 'email', 'lastSeenVisibility', 'readReceiptsEnabled', 'defaultDisappearing', 'updatedAt'])
+          && isValidUserPrivate(incoming())
+          && incoming().updatedAt == request.time;
+
+        allow update: if isVerified() && isValidId(userId) && isValidId(docId) && isOwnerUid(userId)
+          && isValidUserPrivate(incoming())
+          && incoming().uid == existing().uid
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'lastSeenVisibility', 'readReceiptsEnabled', 'defaultDisappearing', 'updatedAt']);
+
+        allow delete: if isVerified() && isValidId(userId) && isValidId(docId) && isOwnerUid(userId);
+      }
+    }
+
+    // ─── /conversations/{conversationId} ───
+    match /conversations/{conversationId} {
+      allow get: if isSignedIn() && isValidId(conversationId) && isParticipant(conversationId);
+      allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+
+      allow create: if isVerified() && isValidId(conversationId)
+        && incoming().keys().hasAll(['id', 'type', 'ownerId', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['id', 'type', 'title', 'description', 'avatarColor', 'disappearingSeconds', 'ownerId', 'createdAt', 'updatedAt'])
+        && isValidConversation(incoming())
+        && incoming().id == conversationId
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerified() && isValidId(conversationId)
+        && isValidConversation(incoming())
+        && incoming().id == existing().id
+        && incoming().type == existing().type
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && isConversationAdmin(conversationId)
+        && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'avatarColor', 'disappearingSeconds', 'updatedAt']);
+
+      allow delete: if isVerified() && isValidId(conversationId) && existing().ownerId == request.auth.uid;
+
+      // ─── /conversations/{conversationId}/participants/{participantId} ───
+      match /participants/{participantId} {
+        allow get: if isSignedIn() && isValidId(conversationId) && isValidId(participantId)
+          && (isOwnerUid(participantId) || isParticipant(conversationId));
+        allow list: if isSignedIn() && isValidId(conversationId) && resource.data.userId == request.auth.uid;
+
+        allow create: if isVerified() && isValidId(conversationId) && isValidId(participantId)
+          && incoming().keys().hasAll(['userId', 'role', 'joinedAt'])
+          && incoming().keys().hasOnly(['userId', 'role', 'joinedAt'])
+          && isValidParticipant(incoming())
+          && incoming().userId == participantId
+          && incoming().joinedAt == request.time
+          && (
+            (isOwnerUid(participantId) && incoming().role == 'owner'
+              && getAfter(/databases/$(database)/documents/conversations/$(conversationId)).data.ownerId == request.auth.uid)
+            || isConversationAdmin(conversationId)
+          );
+
+        allow update: if isVerified() && isValidId(conversationId) && isValidId(participantId)
+          && isValidParticipant(incoming())
+          && incoming().userId == existing().userId
+          && incoming().joinedAt == existing().joinedAt
+          && isConversationAdmin(conversationId)
+          && incoming().diff(existing()).affectedKeys().hasOnly(['role']);
+
+        allow delete: if isVerified() && isValidId(conversationId) && isValidId(participantId)
+          && (isOwnerUid(participantId) || isConversationAdmin(conversationId));
+      }
+
+      // ─── /conversations/{conversationId}/messages/{messageId} ───
+      match /messages/{messageId} {
+        allow get: if isSignedIn() && isValidId(conversationId) && isValidId(messageId)
+          && isParticipant(conversationId);
+        allow list: if isSignedIn() && isValidId(conversationId) && resource.data.senderId == request.auth.uid;
+
+        allow create: if isVerified() && isValidId(conversationId) && isValidId(messageId)
+          && incoming().keys().hasAll(['id', 'senderId', 'type', 'ciphertext', 'iv', 'createdAt'])
+          && incoming().keys().hasOnly(['id', 'senderId', 'type', 'ciphertext', 'iv', 'senderPublicKey', 'createdAt', 'editedAt'])
+          && isValidEncryptedMessage(incoming())
+          && incoming().id == messageId
+          && incoming().senderId == request.auth.uid
+          && incoming().createdAt == request.time
+          && isParticipant(conversationId);
+
+        allow update: if isVerified() && isValidId(conversationId) && isValidId(messageId)
+          && isValidEncryptedMessage(incoming())
+          && incoming().id == existing().id
+          && incoming().senderId == existing().senderId
+          && incoming().type == existing().type
+          && incoming().createdAt == existing().createdAt
+          && existing().senderId == request.auth.uid
+          && isParticipant(conversationId)
+          && incoming().diff(existing()).affectedKeys().hasOnly(['ciphertext', 'iv', 'senderPublicKey', 'editedAt'])
+          && incoming().editedAt == request.time;
+
+        allow delete: if isVerified() && isValidId(conversationId) && isValidId(messageId)
+          && isParticipant(conversationId)
+          && (existing().senderId == request.auth.uid || isConversationAdmin(conversationId));
+      }
+    }
+
+    // ─── /updates/{updateId} (24h Status Updates) ───
+    match /updates/{updateId} {
+      allow get: if isSignedIn() && isValidId(updateId);
+      allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+
+      allow create: if isVerified() && isValidId(updateId)
+        && incoming().keys().hasAll(['id', 'ownerId', 'type', 'content', 'createdAt', 'expiresAt'])
+        && incoming().keys().hasOnly(['id', 'ownerId', 'type', 'content', 'bgTone', 'createdAt', 'expiresAt'])
+        && isValidStatusUpdate(incoming())
+        && incoming().id == updateId
+        && incoming().createdAt == request.time
+        && incoming().expiresAt > request.time;
+
+      allow update: if isVerified() && isValidId(updateId)
+        && isValidStatusUpdate(incoming())
+        && incoming().id == existing().id
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().expiresAt == existing().expiresAt
+        && existing().ownerId == request.auth.uid
+        && incoming().diff(existing()).affectedKeys().hasOnly(['content', 'bgTone']);
+
+      allow delete: if isVerified() && isValidId(updateId) && existing().ownerId == request.auth.uid;
+    }
+
+    // ─── /backups/{backupId} (Owner-Only Encrypted Backup Metadata) ───
+    match /backups/{backupId} {
+      allow get: if isVerified() && isValidId(backupId) && existing().ownerId == request.auth.uid;
+      allow list: if isVerified() && resource.data.ownerId == request.auth.uid;
+
+      allow create: if isVerified() && isValidId(backupId)
+        && incoming().keys().hasAll(['id', 'ownerId', 'sizeBytes', 'checksum', 'messageCount', 'salt', 'iv', 'createdAt'])
+        && incoming().keys().hasOnly(['id', 'ownerId', 'sizeBytes', 'checksum', 'messageCount', 'salt', 'iv', 'createdAt'])
+        && isValidBackupRecord(incoming())
+        && incoming().id == backupId
+        && incoming().createdAt == request.time;
+
+      allow update: if false;
+
+      allow delete: if isVerified() && isValidId(backupId) && existing().ownerId == request.auth.uid;
+    }
+
+    // Startup connection check document (read-only)
+    match /test/connection {
+      allow get: if true;
+      allow write: if false;
+    }
+  }
+}

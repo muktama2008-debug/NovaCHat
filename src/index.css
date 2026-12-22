@@ -1,0 +1,219 @@
+@layer stream, stream-overrides;
+
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer stream {
+  @import "stream-chat-react/dist/css/index.css";
+  @import "@stream-io/video-react-sdk/dist/css/styles.css";
+}
+
+@layer stream-overrides {
+  :root {
+    --str-chat__primary-color: #4f8ef7;
+    --str-chat__active-primary-color: #659cf8;
+    --str-chat__surface-color: #09090b;
+    --str-chat__secondary-surface-color: #111114;
+    --str-chat__primary-surface-color: #000000;
+    --str-chat__primary-surface-color-low-emphasis: #141418;
+    --str-chat__border-color: rgba(255, 255, 255, 0.08);
+    --str-chat__text-color: #f5f5f7;
+    --str-chat__text-low-emphasis-color: #9ca3af;
+    --str-chat__background-color: #000000;
+    --str-chat__message-textarea-background-color: #121216;
+    --str-chat__message-textarea-color: #f5f5f7;
+    --str-video__background-color1: #000000;
+    --str-video__background-color2: #09090b;
+    --str-video__background-color3: #111114;
+    --str-video__base-color1: #f5f5f7;
+    --str-video__primary-color: #4f8ef7;
+  }
+
+  .str-chat__channel,
+  .str-chat__main-panel,
+  .str-chat__list,
+  .str-chat__message-list-scroll {
+    background: #000000;
+    color: #f5f5f7;
+  }
+
+  .str-chat__message-input,
+  .str-chat__channel-header {
+    background: #09090b;
+    border-color: rgba(255, 255, 255, 0.08);
+  }
+
+  .str-video {
+    background: #000000;
+    color: #f5f5f7;
+    height: 100%;
+    width: 100%;
+  }
+}
+
+@theme {
+  --font-display: "Plus Jakarta Sans", "Noto Sans Bengali", system-ui, -apple-system, sans-serif;
+  --font-sans: "DM Sans", "Noto Sans Bengali", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --color-nova-canvas: #000000;
+  --color-nova-rail: #09090b;
+  --color-nova-surface: #111114;
+  --color-nova-elevated: #18181d;
+  --color-nova-hover: #202026;
+  --color-nova-accent: #4f8ef7;
+  --color-nova-accent-hover: #659cf8;
+  --color-nova-accent-soft: rgba(79, 142, 247, 0.14);
+  --color-nova-text: #f5f5f7;
+  --color-nova-muted: #9ca3af;
+  --color-nova-subtle: #6b7280;
+  --color-nova-border: rgba(255, 255, 255, 0.08);
+  --color-nova-border-strong: rgba(255, 255, 255, 0.14);
+  --color-nova-success: #22c55e;
+  --color-nova-warning: #f59e0b;
+  --color-nova-danger: #ef4444;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    width: 100%;
+    background-color: #000000;
+    color: #f5f5f7;
+    font-family: var(--font-sans);
+    letter-spacing: 0.005em;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  html[lang="bn"] {
+    font-family: "Noto Sans Bengali", "DM Sans", system-ui, sans-serif;
+  }
+
+  h1,
+  h2,
+  h3,
+  h4 {
+    font-family: var(--font-display);
+    text-wrap: balance;
+  }
+
+  button,
+  a,
+  input,
+  textarea,
+  select {
+    outline-color: #4f8ef7;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Custom restrained dark scrollbars */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.14) transparent;
+}
+
+*::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+*::-webkit-scrollbar-thumb {
+  background-color: rgba(255, 255, 255, 0.14);
+  border-radius: 999px;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background-color: rgba(255, 255, 255, 0.24);
+}
+
+.pb-safe {
+  padding-bottom: max(env(safe-area-inset-bottom, 0px), 0px);
+}
+
+em-emoji-picker {
+  --font-family: "DM Sans", "Noto Sans Bengali", system-ui, -apple-system, sans-serif;
+  --font-size: 14px;
+  --rgb-background: 17, 17, 20;
+  --rgb-input: 24, 24, 29;
+  --rgb-color: 245, 245, 247;
+  --rgb-accent: 79, 142, 247;
+  --color-border: rgba(255, 255, 255, 0.08);
+  --color-border-over: rgba(255, 255, 255, 0.16);
+  --border-radius: 16px;
+  --category-icon-size: 18px;
+  --shadow: none;
+  max-width: 100%;
+  color-scheme: dark;
+}
+
+.nova-emoji-inline em-emoji-picker {
+  width: 100%;
+  --border-radius: 12px;
+  height: min(400px, 56vh);
+}
+
+@keyframes nova-slide-in-right {
+  from {
+    transform: translateX(100%);
+    opacity: 0.85;
+  }
+  to {
+    transform: translateX(0);
+    opacity: 1;
+  }
+}
+
+@keyframes nova-slide-up {
+  from {
+    transform: translateY(100%);
+    opacity: 0.9;
+  }
+  to {
+    transform: translateY(0);
+    opacity: 1;
+  }
+}
+
+@keyframes nova-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.animate-slide-in-right {
+  animation: nova-slide-in-right 220ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-slide-up {
+  animation: nova-slide-up 240ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-fade-in {
+  animation: nova-fade-in 180ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-slide-in-right,
+  .animate-slide-up,
+  .animate-fade-in {
+    animation-duration: 1ms !important;
+  }
+  * {
+    transition-duration: 1ms !important;
+    scroll-behavior: auto !important;
+  }
+}

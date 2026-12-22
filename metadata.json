@@ -1,0 +1,6 @@
+{
+  "name": "NOVA Messenger",
+  "description": "Real-time end-to-end encrypted messaging, media sharing, and WebRTC audio/video calling with adaptive desktop and mobile layouts.",
+  "requestFramePermissions": ["camera", "microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
